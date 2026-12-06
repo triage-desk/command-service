@@ -92,9 +92,22 @@ management:
         otlp:
           endpoint: ${OTEL_EXPORTER_OTLP_ENDPOINT:http://localhost:4318}
 
+keycloak:
+  auth-server-url: ${KEYCLOAK_URL:http://localhost:8080}
+  realm: ${KEYCLOAK_REALM_NAME:triage-desk}
+  admin:
+    client-id: ${KEYCLOAK_CLIENT_ID:}
+    client-secret: ${KEYCLOAK_CLIENT_SECRET:}
+
 app:
   idempotency:
     ttl-minutes: 60
+  onboarding:
+    verification-ttl: ${APP_ONBOARDING_VERIFICATION_TTL:30m}
+    verification-lock-ttl: ${APP_ONBOARDING_VERIFICATION_LOCK_TTL:30s}
+    verification-base-url: ${APP_ONBOARDING_VERIFICATION_BASE_URL:http://localhost:4200/onboarding/verify}
+    notification-topic: ${KAFKA_NOTIFICATIONS_TOPIC:triage-desk.command.notifications}
+    workspace-path-prefix: /triage-desk
   outbox:
     topic: ${KAFKA_TICKETS_TOPIC:triage-desk.command.tickets}
     batch-size: 50

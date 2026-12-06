@@ -14,4 +14,9 @@ public class KafkaTopicConfig {
     public NewTopic triageTicketsTopic(OutboxProperties properties) {
         return TopicBuilder.name(properties.topic()).partitions(3).replicas(1).build();
     }
+
+    @Bean
+    public NewTopic triageNotificationsTopic(OnboardingProperties properties) {
+        return TopicBuilder.name(properties.notificationTopic()).partitions(3).replicas(1).build();
+    }
 }

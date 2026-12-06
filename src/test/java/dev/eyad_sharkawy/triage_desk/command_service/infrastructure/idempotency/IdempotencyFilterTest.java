@@ -111,4 +111,16 @@ class IdempotencyFilterTest {
         verify(filterChain).doFilter(request, response);
         verify(idempotencyService).markCompleted(tenantId, "valid-key");
     }
+
+    @Test
+    void shouldSkipOnboardingEndpointsWithoutIdempotencyKey() throws ServletException, IOException {
+        when(request.getMethod()).thenReturn("POST");
+        when(request.getRequestURI()).thenReturn("/api/v1/onboarding/tenants");
+
+        filter.doFilter(request, response, filterChain);
+
+        verify(filterChain).doFilter(request, response);
+        verify(idempotencyService, never()).acquireLock(any(), any());
+        verify(exceptionResolver, never()).resolveException(any(), any(), any(), any());
+    }
 }

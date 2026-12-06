@@ -42,6 +42,11 @@ public class TenantResolutionFilter extends OncePerRequestFilter {
     private final HandlerExceptionResolver exceptionResolver;
 
     @Override
+    protected boolean shouldNotFilter(HttpServletRequest request) {
+        return request.getRequestURI().startsWith("/api/v1/onboarding/");
+    }
+
+    @Override
     protected void doFilterInternal(
             HttpServletRequest request, HttpServletResponse response, FilterChain filterChain)
             throws ServletException, IOException {

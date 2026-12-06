@@ -138,4 +138,15 @@ class TenantResolutionFilterTest {
                         any(TenantAccessDeniedException.class));
         verify(filterChain, never()).doFilter(request, response);
     }
+
+    @Test
+    void shouldSkipOnboardingEndpoints() throws ServletException, IOException {
+        when(request.getRequestURI()).thenReturn("/api/v1/onboarding/tenants");
+
+        filter.doFilter(request, response, filterChain);
+
+        verify(filterChain).doFilter(request, response);
+        verify(tenantRepository, never()).findBySlug(any());
+        verify(exceptionResolver, never()).resolveException(any(), any(), any(), any());
+    }
 }
