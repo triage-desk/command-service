@@ -18,32 +18,19 @@ pipeline {
             stages {
                 stage('Prepare Maven Settings') {
                     steps {
-                        sh 'chmod +x ./mvnw'
-                        sh '''
-                            cat << EOF > settings.xml
-<settings xmlns="http://maven.apache.org/SETTINGS/1.2.0">
-    <servers>
-        <server>
-            <id>github</id>
-            <username>${GITHUB_CREDS_USR}</username>
-            <password>${GITHUB_CREDS_PSW}</password>
-        </server>
-    </servers>
-</settings>
-EOF
-                        '''
+                        sh 'bash ci/prepare-maven-settings.sh'
                     }
                 }
 
                 stage('Lint and Format') {
                     steps {
-                        sh './mvnw spotless:check checkstyle:check -s settings.xml'
+                        sh 'bash ci/lint-and-format.sh'
                     }
                 }
 
                 stage('Unit & Integration Tests') {
                     steps {
-                        sh './mvnw clean test -s settings.xml'
+                        sh 'bash ci/test.sh'
                     }
                 }
 
@@ -51,8 +38,7 @@ EOF
                     steps {
                         withSonarQubeEnv('SonarQube') {
                             withEnv(["SONAR_USER_HOME=${env.WORKSPACE}/.sonar"]) {
-                                sh 'rm -rf "${SONAR_USER_HOME}/cache" || true'
-                                sh './mvnw org.sonarsource.scanner.maven:sonar-maven-plugin:sonar -Dsonar.projectKey=triage-desk-command-service -s settings.xml'
+                                sh 'bash ci/sonar.sh'
                             }
                         }
 
@@ -67,7 +53,7 @@ EOF
                         branch 'main'
                     }
                     steps {
-                        sh './mvnw package -DskipTests -s settings.xml'
+                        sh 'bash ci/package.sh'
                     }
                 }
 
@@ -76,23 +62,13 @@ EOF
                         branch 'main'
                     }
                     steps {
-                        sh '''
-                            mkdir -p /home/ubuntu/triage-desk/command-service
-                            rsync -av --exclude='.git' --exclude='target' --exclude='.sonar' ./ /home/ubuntu/triage-desk/command-service/
-                            rm -rf /home/ubuntu/triage-desk/command-service/.sonar || true
-                            mkdir -p /home/ubuntu/triage-desk/command-service/target
-                            cp target/command-service.jar /home/ubuntu/triage-desk/command-service/target/
-
-                            cd /home/ubuntu/triage-desk/command-service
-                            docker compose down
-                            docker compose up -d --build
-                        '''
+                        sh 'bash ci/deploy.sh'
                     }
                 }
             }
             post {
                 always {
-                    sh 'rm -f settings.xml || true'
+                    sh 'bash ci/cleanup.sh'
                 }
             }
         }
