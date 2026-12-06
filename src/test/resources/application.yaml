@@ -7,3 +7,18 @@ spring:
       - org.springframework.boot.data.redis.autoconfigure.DataRedisAutoConfiguration
       - org.springframework.boot.kafka.autoconfigure.KafkaAutoConfiguration
       - org.springframework.boot.security.oauth2.server.resource.autoconfigure.OAuth2ResourceServerAutoConfiguration
+
+keycloak:
+  auth-server-url: http://localhost:8080
+  realm: triage-desk
+  admin:
+    client-id: triage-admin-client
+    client-secret: test-secret
+
+app:
+  onboarding:
+    verification-ttl: 30m
+    verification-lock-ttl: 30s
+    verification-base-url: http://localhost:4200/onboarding/verify
+    notification-topic: triage-desk.command.notifications
+    workspace-path-prefix: /triage-desk

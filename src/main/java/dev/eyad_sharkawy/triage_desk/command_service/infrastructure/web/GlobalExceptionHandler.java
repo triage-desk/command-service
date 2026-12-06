@@ -1,7 +1,12 @@
 package dev.eyad_sharkawy.triage_desk.command_service.infrastructure.web;
 
+import dev.eyad_sharkawy.triage_desk.command_service.application.exception.InvalidOnboardingTokenException;
+import dev.eyad_sharkawy.triage_desk.command_service.application.exception.OnboardingNotificationException;
+import dev.eyad_sharkawy.triage_desk.command_service.application.exception.OnboardingVerificationInProgressException;
+import dev.eyad_sharkawy.triage_desk.command_service.application.exception.TenantAlreadyExistsException;
 import dev.eyad_sharkawy.triage_desk.command_service.infrastructure.idempotency.exception.IdempotencyConflictException;
 import dev.eyad_sharkawy.triage_desk.command_service.infrastructure.idempotency.exception.IdempotencyKeyMissingException;
+import dev.eyad_sharkawy.triage_desk.command_service.infrastructure.keycloak.exception.KeycloakUserCreationException;
 import dev.eyad_sharkawy.triage_desk.common.dto.ValidationErrorDetail;
 import dev.eyad_sharkawy.triage_desk.common.exceptions.ProblemDetailFactory;
 import dev.eyad_sharkawy.triage_desk.common.exceptions.ResourceNotFoundException;
@@ -84,5 +89,35 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(IdempotencyConflictException.class)
     public ProblemDetail handleIdempotencyConflict(IdempotencyConflictException ex) {
         return ProblemDetailFactory.create(HttpStatus.CONFLICT, ex.getMessage());
+    }
+
+    @ExceptionHandler(InvalidOnboardingTokenException.class)
+    public ProblemDetail handleInvalidOnboardingToken(InvalidOnboardingTokenException ex) {
+        return ProblemDetailFactory.create(HttpStatus.BAD_REQUEST, ex.getMessage());
+    }
+
+    @ExceptionHandler(OnboardingVerificationInProgressException.class)
+    public ProblemDetail handleOnboardingVerificationInProgress(
+            OnboardingVerificationInProgressException ex) {
+        return ProblemDetailFactory.create(HttpStatus.CONFLICT, ex.getMessage());
+    }
+
+    @ExceptionHandler(TenantAlreadyExistsException.class)
+    public ProblemDetail handleTenantAlreadyExists(TenantAlreadyExistsException ex) {
+        return ProblemDetailFactory.create(HttpStatus.CONFLICT, ex.getMessage());
+    }
+
+    @ExceptionHandler(OnboardingNotificationException.class)
+    public ProblemDetail handleOnboardingNotificationFailure(OnboardingNotificationException ex) {
+        log.error("Failed to dispatch onboarding verification notification", ex);
+        return ProblemDetailFactory.create(
+                HttpStatus.SERVICE_UNAVAILABLE,
+                "Unable to send verification email right now; please try again");
+    }
+
+    @ExceptionHandler(KeycloakUserCreationException.class)
+    public ProblemDetail handleKeycloakUserCreationFailure(KeycloakUserCreationException ex) {
+        log.error("Keycloak user creation failed during onboarding", ex);
+        return ProblemDetailFactory.create(HttpStatus.BAD_GATEWAY, ex.getMessage());
     }
 }
