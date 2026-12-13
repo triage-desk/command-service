@@ -17,6 +17,7 @@ import dev.eyad_sharkawy.triage_desk.command_service.repository.UserRepository;
 import dev.eyad_sharkawy.triage_desk.common.context.TenantContext;
 import dev.eyad_sharkawy.triage_desk.common.domain.TicketPriority;
 import dev.eyad_sharkawy.triage_desk.common.domain.TicketStatus;
+import dev.eyad_sharkawy.triage_desk.common.events.EventTypes;
 import dev.eyad_sharkawy.triage_desk.common.events.TicketCreatedEvent;
 import dev.eyad_sharkawy.triage_desk.common.exceptions.ResourceNotFoundException;
 import java.time.Instant;
@@ -95,7 +96,7 @@ public class TicketCommandService {
                         .tenantId(tenantId)
                         .aggregateType("Ticket")
                         .aggregateId(ticketId)
-                        .eventType("TicketCreated")
+                        .eventType(EventTypes.TICKET_CREATED)
                         .payload(payloadJson)
                         .status(OutboxEventStatus.PENDING)
                         .retryCount(0)

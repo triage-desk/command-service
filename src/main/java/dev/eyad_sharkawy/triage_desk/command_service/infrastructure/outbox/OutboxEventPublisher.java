@@ -6,6 +6,7 @@ import dev.eyad_sharkawy.triage_desk.command_service.domain.enums.OutboxEventSta
 import dev.eyad_sharkawy.triage_desk.command_service.infrastructure.config.OutboxProperties;
 import dev.eyad_sharkawy.triage_desk.command_service.repository.OutboxEventRepository;
 import dev.eyad_sharkawy.triage_desk.common.context.TenantContext;
+import dev.eyad_sharkawy.triage_desk.common.events.KafkaEventHeaders;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
@@ -79,13 +80,19 @@ public class OutboxEventPublisher {
 
         producerRecord
                 .headers()
-                .add("X-Source-Service", SERVICE_NAME.getBytes(StandardCharsets.UTF_8));
+                .add(
+                        KafkaEventHeaders.SOURCE_SERVICE,
+                        SERVICE_NAME.getBytes(StandardCharsets.UTF_8));
         producerRecord
                 .headers()
-                .add("X-Tenant-ID", tenantId.toString().getBytes(StandardCharsets.UTF_8));
+                .add(
+                        KafkaEventHeaders.TENANT_ID,
+                        tenantId.toString().getBytes(StandardCharsets.UTF_8));
         producerRecord
                 .headers()
-                .add("X-Event-Type", event.getEventType().getBytes(StandardCharsets.UTF_8));
+                .add(
+                        KafkaEventHeaders.EVENT_TYPE,
+                        event.getEventType().getBytes(StandardCharsets.UTF_8));
 
         try {
             kafkaTemplate.send(producerRecord).get(5, TimeUnit.SECONDS);
