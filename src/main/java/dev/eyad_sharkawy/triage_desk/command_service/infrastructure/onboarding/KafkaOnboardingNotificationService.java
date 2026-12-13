@@ -5,6 +5,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.eyad_sharkawy.triage_desk.command_service.application.exception.OnboardingNotificationException;
 import dev.eyad_sharkawy.triage_desk.command_service.application.service.OnboardingNotificationService;
 import dev.eyad_sharkawy.triage_desk.command_service.infrastructure.config.OnboardingProperties;
+import dev.eyad_sharkawy.triage_desk.common.events.EventTypes;
+import dev.eyad_sharkawy.triage_desk.common.events.KafkaEventHeaders;
 import dev.eyad_sharkawy.triage_desk.common.events.TenantVerificationRequestedEvent;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ExecutionException;
@@ -28,7 +30,6 @@ import org.springframework.stereotype.Service;
 public class KafkaOnboardingNotificationService implements OnboardingNotificationService {
 
     private static final String SERVICE_NAME = "triage-command-service";
-    private static final String EVENT_TYPE = "TenantVerificationRequested";
 
     private final KafkaTemplate<String, String> kafkaTemplate;
     private final ObjectMapper objectMapper;
@@ -50,14 +51,20 @@ public class KafkaOnboardingNotificationService implements OnboardingNotificatio
 
         producerRecord
                 .headers()
-                .add("X-Source-Service", SERVICE_NAME.getBytes(StandardCharsets.UTF_8));
-        producerRecord.headers().add("X-Event-Type", EVENT_TYPE.getBytes(StandardCharsets.UTF_8));
+                .add(
+                        KafkaEventHeaders.SOURCE_SERVICE,
+                        SERVICE_NAME.getBytes(StandardCharsets.UTF_8));
+        producerRecord
+                .headers()
+                .add(
+                        KafkaEventHeaders.EVENT_TYPE,
+                        EventTypes.TENANT_VERIFICATION_REQUESTED.getBytes(StandardCharsets.UTF_8));
 
         try {
             kafkaTemplate.send(producerRecord).get(5, TimeUnit.SECONDS);
             log.info(
                     "Published {} event '{}' for tenant slug '{}' to topic '{}'",
-                    EVENT_TYPE,
+                    EventTypes.TENANT_VERIFICATION_REQUESTED,
                     event.eventId(),
                     event.tenantSlug(),
                     onboardingProperties.notificationTopic());
