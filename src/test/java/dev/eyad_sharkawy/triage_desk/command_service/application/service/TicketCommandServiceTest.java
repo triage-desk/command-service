@@ -161,7 +161,7 @@ class TicketCommandServiceTest {
         assertThat(eventPayload.tenantId()).isEqualTo(tenantId);
         assertThat(eventPayload.customerId()).isEqualTo(userId);
         assertThat(eventPayload.customerEmail()).isEqualTo("customer@example.com");
-        assertThat(eventPayload.priority()).isEqualTo("HIGH");
+        assertThat(eventPayload.priority()).isEqualTo(TicketPriority.HIGH);
     }
 
     @Test

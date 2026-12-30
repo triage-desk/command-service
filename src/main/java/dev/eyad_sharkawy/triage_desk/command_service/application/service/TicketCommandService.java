@@ -80,7 +80,7 @@ public class TicketCommandService {
                         ticket.getCustomerId(),
                         ticket.getCustomerEmail(),
                         ticket.getSubject(),
-                        ticket.getPriority().name(),
+                        ticket.getPriority(),
                         ticket.getCreatedAt() != null ? ticket.getCreatedAt() : now,
                         ticket.getSlaDueAt());
 
