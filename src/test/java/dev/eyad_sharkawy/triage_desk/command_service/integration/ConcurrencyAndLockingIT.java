@@ -1,6 +1,7 @@
 package dev.eyad_sharkawy.triage_desk.command_service.integration;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -21,6 +22,7 @@ import dev.eyad_sharkawy.triage_desk.command_service.repository.TenantRepository
 import dev.eyad_sharkawy.triage_desk.common.context.TenantContext;
 import jakarta.ws.rs.core.Response;
 import java.net.URI;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -119,7 +121,9 @@ class ConcurrencyAndLockingIT extends AbstractCommandIntegrationTest {
                         Instant.now());
         pendingOnboardingStore.savePending(token, pending);
 
-        stubKeycloakForProvisioning();
+        CountDownLatch keycloakEntered = new CountDownLatch(1);
+        CountDownLatch releaseKeycloak = new CountDownLatch(1);
+        stubKeycloakForProvisioning(keycloakEntered, releaseKeycloak);
 
         int threads = 6;
         CountDownLatch ready = new CountDownLatch(threads);
@@ -152,6 +156,9 @@ class ConcurrencyAndLockingIT extends AbstractCommandIntegrationTest {
 
             assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
             start.countDown();
+            assertThat(keycloakEntered.await(5, TimeUnit.SECONDS)).isTrue();
+            await().atMost(Duration.ofSeconds(5)).until(() -> rejectedCount.get() == threads - 1);
+            releaseKeycloak.countDown();
 
             for (Future<Void> future : futures) {
                 future.get(15, TimeUnit.SECONDS);
@@ -253,7 +260,8 @@ class ConcurrencyAndLockingIT extends AbstractCommandIntegrationTest {
         }
     }
 
-    private void stubKeycloakForProvisioning() {
+    private void stubKeycloakForProvisioning(
+            CountDownLatch keycloakEntered, CountDownLatch releaseKeycloak) {
         RealmResource realmResource = mock(RealmResource.class);
         UsersResource usersResource = mock(UsersResource.class);
         RolesResource rolesResource = mock(RolesResource.class);
@@ -271,7 +279,8 @@ class ConcurrencyAndLockingIT extends AbstractCommandIntegrationTest {
         when(usersResource.create(any()))
                 .thenAnswer(
                         invocation -> {
-                            Thread.sleep(150);
+                            keycloakEntered.countDown();
+                            releaseKeycloak.await(5, TimeUnit.SECONDS);
                             return Response.created(
                                             URI.create(
                                                     "http://localhost/users/" + UUID.randomUUID()))

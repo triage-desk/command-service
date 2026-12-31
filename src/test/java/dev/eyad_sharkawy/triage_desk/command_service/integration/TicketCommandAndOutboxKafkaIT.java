@@ -21,6 +21,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
@@ -143,9 +144,7 @@ class TicketCommandAndOutboxKafkaIT extends AbstractCommandIntegrationTest {
             // Verify Kafka outbox event delivered with expected key and headers
             ConsumerRecord<String, String> matchedRecord =
                     await().atMost(Duration.ofSeconds(15))
-                            .until(
-                                    () -> pollForTicket(consumer, ticket.id()),
-                                    consumerRecord -> consumerRecord != null);
+                            .until(() -> pollForTicket(consumer, ticket.id()), Objects::nonNull);
 
             assertThat(matchedRecord.key()).isEqualTo(ticket.id().toString());
             assertThat(headerValue(matchedRecord, KafkaEventHeaders.TENANT_ID))
