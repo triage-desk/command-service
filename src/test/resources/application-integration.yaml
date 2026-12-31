@@ -1,0 +1,33 @@
+spring:
+  autoconfigure:
+    exclude: []
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: none
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+  kafka:
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      acks: all
+      properties:
+        enable.idempotence: true
+
+app:
+  idempotency:
+    ttl: 60m
+  outbox:
+    topic: triage-desk.command.tickets
+    batch-size: 50
+    polling-delay-ms: 600000
+    max-retries: 5
+  sla:
+    default-hours:
+      urgent: 4
+      high: 8
+      medium: 24
+      low: 48
+      none: 72

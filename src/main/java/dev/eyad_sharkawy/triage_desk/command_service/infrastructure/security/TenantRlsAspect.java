@@ -27,11 +27,13 @@ public class TenantRlsAspect {
     public void applyTenantRls() {
         UUID tenantId = TenantContext.getTenantId();
         if (tenantId != null) {
-            log.trace("Applying PostgreSQL RLS: SET LOCAL app.current_tenant = '{}'", tenantId);
+            log.trace(
+                    "Applying PostgreSQL RLS: set_config('app.current_tenant', '{}', true)",
+                    tenantId);
             entityManager
-                    .createNativeQuery("SET LOCAL app.current_tenant = :tenantId")
+                    .createNativeQuery("SELECT set_config('app.current_tenant', :tenantId, true)")
                     .setParameter("tenantId", tenantId.toString())
-                    .executeUpdate();
+                    .getSingleResult();
         } else {
             log.trace("TenantContext is empty; skipping SET LOCAL app.current_tenant");
         }

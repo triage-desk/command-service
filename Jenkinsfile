@@ -28,9 +28,15 @@ pipeline {
                     }
                 }
 
-                stage('Unit & Integration Tests') {
+                stage('Unit Tests') {
                     steps {
                         sh 'bash ci/test.sh'
+                    }
+                }
+
+                stage('Integration Tests') {
+                    steps {
+                        sh 'bash ci/integration-test.sh'
                     }
                 }
 
