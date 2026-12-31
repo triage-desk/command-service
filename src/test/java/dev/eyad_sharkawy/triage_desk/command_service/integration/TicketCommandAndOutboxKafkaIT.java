@@ -145,7 +145,7 @@ class TicketCommandAndOutboxKafkaIT extends AbstractCommandIntegrationTest {
                     await().atMost(Duration.ofSeconds(15))
                             .until(
                                     () -> pollForTicket(consumer, ticket.id()),
-                                    record -> record != null);
+                                    consumerRecord -> consumerRecord != null);
 
             assertThat(matchedRecord.key()).isEqualTo(ticket.id().toString());
             assertThat(headerValue(matchedRecord, KafkaEventHeaders.TENANT_ID))
@@ -219,16 +219,16 @@ class TicketCommandAndOutboxKafkaIT extends AbstractCommandIntegrationTest {
     private ConsumerRecord<String, String> pollForTicket(
             Consumer<String, String> consumer, UUID ticketId) {
         ConsumerRecords<String, String> records = consumer.poll(Duration.ofMillis(300));
-        for (ConsumerRecord<String, String> record : records) {
-            if (ticketId.toString().equals(record.key())) {
-                return record;
+        for (ConsumerRecord<String, String> consumerRecord : records) {
+            if (ticketId.toString().equals(consumerRecord.key())) {
+                return consumerRecord;
             }
         }
         return null;
     }
 
-    private String headerValue(ConsumerRecord<String, String> record, String headerName) {
-        var header = record.headers().lastHeader(headerName);
+    private String headerValue(ConsumerRecord<String, String> consumerRecord, String headerName) {
+        var header = consumerRecord.headers().lastHeader(headerName);
         return header != null ? new String(header.value(), StandardCharsets.UTF_8) : null;
     }
 }
