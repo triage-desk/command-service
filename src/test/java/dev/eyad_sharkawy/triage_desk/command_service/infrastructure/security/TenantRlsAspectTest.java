@@ -37,15 +37,17 @@ class TenantRlsAspectTest {
         UUID tenantId = UUID.randomUUID();
         TenantContext.setTenantId(tenantId);
 
-        when(entityManager.createNativeQuery("SET LOCAL app.current_tenant = :tenantId"))
+        when(entityManager.createNativeQuery(
+                        "SELECT set_config('app.current_tenant', :tenantId, true)"))
                 .thenReturn(query);
         when(query.setParameter("tenantId", tenantId.toString())).thenReturn(query);
 
         aspect.applyTenantRls();
 
-        verify(entityManager).createNativeQuery("SET LOCAL app.current_tenant = :tenantId");
+        verify(entityManager)
+                .createNativeQuery("SELECT set_config('app.current_tenant', :tenantId, true)");
         verify(query).setParameter("tenantId", tenantId.toString());
-        verify(query).executeUpdate();
+        verify(query).getSingleResult();
     }
 
     @Test
