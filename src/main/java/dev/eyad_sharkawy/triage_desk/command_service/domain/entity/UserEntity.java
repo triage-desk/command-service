@@ -1,6 +1,6 @@
 package dev.eyad_sharkawy.triage_desk.command_service.domain.entity;
 
-import dev.eyad_sharkawy.triage_desk.command_service.domain.enums.UserRole;
+import dev.eyad_sharkawy.triage_desk.common.domain.UserRole;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;

@@ -76,7 +76,7 @@ public class TenantOnboardingService {
 
         TenantVerificationRequestedEvent event =
                 new TenantVerificationRequestedEvent(
-                        UUID.randomUUID().toString(),
+                        UUID.randomUUID(),
                         tenantName,
                         tenantSlug,
                         ownerEmail,
