@@ -15,7 +15,6 @@ import dev.eyad_sharkawy.triage_desk.command_service.application.exception.Tenan
 import dev.eyad_sharkawy.triage_desk.command_service.domain.entity.TenantEntity;
 import dev.eyad_sharkawy.triage_desk.command_service.domain.entity.TenantSlaPolicyEntity;
 import dev.eyad_sharkawy.triage_desk.command_service.domain.entity.UserEntity;
-import dev.eyad_sharkawy.triage_desk.command_service.domain.enums.UserRole;
 import dev.eyad_sharkawy.triage_desk.command_service.infrastructure.config.OnboardingProperties;
 import dev.eyad_sharkawy.triage_desk.command_service.infrastructure.config.SlaProperties;
 import dev.eyad_sharkawy.triage_desk.command_service.repository.TenantRepository;
@@ -23,6 +22,7 @@ import dev.eyad_sharkawy.triage_desk.command_service.repository.TenantSlaPolicyR
 import dev.eyad_sharkawy.triage_desk.command_service.repository.UserRepository;
 import dev.eyad_sharkawy.triage_desk.common.context.TenantContext;
 import dev.eyad_sharkawy.triage_desk.common.domain.TicketPriority;
+import dev.eyad_sharkawy.triage_desk.common.domain.UserRole;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.Query;
 import jakarta.ws.rs.core.Response;

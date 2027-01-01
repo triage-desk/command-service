@@ -15,6 +15,7 @@ import dev.eyad_sharkawy.triage_desk.common.events.TenantVerificationRequestedEv
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import org.apache.kafka.clients.producer.ProducerRecord;
@@ -51,7 +52,7 @@ class KafkaOnboardingNotificationServiceTest {
         Instant now = Instant.parse("2026-12-02T12:00:00Z");
         TenantVerificationRequestedEvent event =
                 new TenantVerificationRequestedEvent(
-                        "evt-1",
+                        UUID.randomUUID(),
                         "Acme Corp",
                         "tenant_acme_123456",
                         "owner@acme.com",
@@ -98,7 +99,7 @@ class KafkaOnboardingNotificationServiceTest {
         Instant now = Instant.now();
         TenantVerificationRequestedEvent event =
                 new TenantVerificationRequestedEvent(
-                        "evt-1",
+                        UUID.randomUUID(),
                         "Acme Corp",
                         "tenant_acme_123456",
                         "owner@acme.com",

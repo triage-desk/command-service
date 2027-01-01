@@ -15,7 +15,6 @@ import dev.eyad_sharkawy.triage_desk.command_service.domain.entity.OutboxEventEn
 import dev.eyad_sharkawy.triage_desk.command_service.domain.entity.TicketEntity;
 import dev.eyad_sharkawy.triage_desk.command_service.domain.entity.UserEntity;
 import dev.eyad_sharkawy.triage_desk.command_service.domain.enums.OutboxEventStatus;
-import dev.eyad_sharkawy.triage_desk.command_service.domain.enums.UserRole;
 import dev.eyad_sharkawy.triage_desk.command_service.domain.service.SlaCalculatorService;
 import dev.eyad_sharkawy.triage_desk.command_service.infrastructure.config.JacksonConfig;
 import dev.eyad_sharkawy.triage_desk.command_service.repository.OutboxEventRepository;
@@ -24,6 +23,7 @@ import dev.eyad_sharkawy.triage_desk.command_service.repository.UserRepository;
 import dev.eyad_sharkawy.triage_desk.common.context.TenantContext;
 import dev.eyad_sharkawy.triage_desk.common.domain.TicketPriority;
 import dev.eyad_sharkawy.triage_desk.common.domain.TicketStatus;
+import dev.eyad_sharkawy.triage_desk.common.domain.UserRole;
 import dev.eyad_sharkawy.triage_desk.common.events.TicketCreatedEvent;
 import dev.eyad_sharkawy.triage_desk.common.exceptions.ResourceNotFoundException;
 import java.time.Instant;
