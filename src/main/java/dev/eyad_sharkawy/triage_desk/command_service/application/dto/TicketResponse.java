@@ -19,6 +19,10 @@ public record TicketResponse(
         TicketPriority priority,
         TicketStatus status,
         @Nullable UUID assignedTo,
+        @Nullable Instant assignedAt,
+        @Nullable UUID resolvedBy,
+        @Nullable Instant resolvedAt,
+        @Nullable String resolutionSummary,
         Instant slaDueAt,
         @Nullable Instant createdAt,
         @Nullable Instant updatedAt) {
@@ -34,6 +38,10 @@ public record TicketResponse(
                 entity.getPriority(),
                 entity.getStatus(),
                 entity.getAssignedTo(),
+                entity.getAssignedAt(),
+                entity.getResolvedBy(),
+                entity.getResolvedAt(),
+                entity.getResolutionSummary(),
                 entity.getSlaDueAt(),
                 entity.getCreatedAt(),
                 entity.getUpdatedAt());

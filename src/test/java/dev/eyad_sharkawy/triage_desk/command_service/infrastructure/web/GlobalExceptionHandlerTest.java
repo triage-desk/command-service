@@ -16,6 +16,8 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
+import org.springframework.orm.ObjectOptimisticLockingFailureException;
+import org.springframework.security.authorization.AuthorizationDeniedException;
 import org.springframework.validation.BindingResult;
 import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
@@ -124,5 +126,26 @@ class GlobalExceptionHandlerTest {
         assertThat(alreadyExists.getStatus()).isEqualTo(HttpStatus.CONFLICT.value());
         assertThat(notificationError.getStatus()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE.value());
         assertThat(keycloakError.getStatus()).isEqualTo(HttpStatus.BAD_GATEWAY.value());
+    }
+
+    @Test
+    void shouldHandleOptimisticLockingFailure() {
+        ObjectOptimisticLockingFailureException ex =
+                new ObjectOptimisticLockingFailureException("TicketEntity", "123");
+
+        ProblemDetail problem = handler.handleOptimisticLockingFailure(ex);
+
+        assertThat(problem.getStatus()).isEqualTo(HttpStatus.CONFLICT.value());
+        assertThat(problem.getDetail()).contains("modified concurrently");
+    }
+
+    @Test
+    void shouldHandleAuthorizationDenied() {
+        AuthorizationDeniedException ex = new AuthorizationDeniedException("Access Denied");
+
+        ProblemDetail problem = handler.handleAccessDenied(ex);
+
+        assertThat(problem.getStatus()).isEqualTo(HttpStatus.FORBIDDEN.value());
+        assertThat(problem.getDetail()).isEqualTo("Access Denied");
     }
 }

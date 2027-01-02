@@ -1,24 +1,23 @@
 package dev.eyad_sharkawy.triage_desk.command_service.application.service;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.eyad_sharkawy.triage_desk.command_service.application.dto.AssignTicketRequest;
 import dev.eyad_sharkawy.triage_desk.command_service.application.dto.CreateTicketRequest;
+import dev.eyad_sharkawy.triage_desk.command_service.application.dto.ResolveTicketRequest;
 import dev.eyad_sharkawy.triage_desk.command_service.application.dto.TicketResponse;
-import dev.eyad_sharkawy.triage_desk.command_service.application.event.OutboxEventReadyEvent;
-import dev.eyad_sharkawy.triage_desk.command_service.domain.entity.OutboxEventEntity;
+import dev.eyad_sharkawy.triage_desk.command_service.application.dto.UpdateTicketStatusRequest;
 import dev.eyad_sharkawy.triage_desk.command_service.domain.entity.TicketEntity;
 import dev.eyad_sharkawy.triage_desk.command_service.domain.entity.UserEntity;
-import dev.eyad_sharkawy.triage_desk.command_service.domain.enums.OutboxEventStatus;
 import dev.eyad_sharkawy.triage_desk.command_service.domain.service.SlaCalculatorService;
-import dev.eyad_sharkawy.triage_desk.command_service.repository.OutboxEventRepository;
+import dev.eyad_sharkawy.triage_desk.command_service.infrastructure.outbox.OutboxEventWriter;
 import dev.eyad_sharkawy.triage_desk.command_service.repository.TicketRepository;
-import dev.eyad_sharkawy.triage_desk.command_service.repository.UserRepository;
 import dev.eyad_sharkawy.triage_desk.common.context.TenantContext;
 import dev.eyad_sharkawy.triage_desk.common.domain.TicketPriority;
 import dev.eyad_sharkawy.triage_desk.common.domain.TicketStatus;
-import dev.eyad_sharkawy.triage_desk.common.domain.UserRole;
 import dev.eyad_sharkawy.triage_desk.common.events.EventTypes;
+import dev.eyad_sharkawy.triage_desk.common.events.TicketAssignedEvent;
 import dev.eyad_sharkawy.triage_desk.common.events.TicketCreatedEvent;
+import dev.eyad_sharkawy.triage_desk.common.events.TicketResolvedEvent;
+import dev.eyad_sharkawy.triage_desk.common.events.TicketStatusUpdatedEvent;
 import dev.eyad_sharkawy.triage_desk.common.exceptions.ResourceNotFoundException;
 import java.time.Instant;
 import java.util.Objects;
@@ -26,8 +25,6 @@ import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.jspecify.annotations.NullMarked;
-import org.jspecify.annotations.Nullable;
-import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -38,76 +35,54 @@ import org.springframework.transaction.annotation.Transactional;
 @RequiredArgsConstructor
 public class TicketCommandService {
 
+    private static final String AGGREGATE_TYPE = "Ticket";
+
     private final TicketRepository ticketRepository;
-    private final OutboxEventRepository outboxEventRepository;
-    private final UserRepository userRepository;
+    private final TenantUserResolver userResolver;
     private final SlaCalculatorService slaCalculatorService;
-    private final ObjectMapper objectMapper;
-    private final ApplicationEventPublisher eventPublisher;
+    private final OutboxEventWriter outboxEventWriter;
 
     @Transactional
     public TicketResponse createTicket(CreateTicketRequest request, Jwt jwt) {
         UUID tenantId = TenantContext.requireTenantId();
         Instant now = Instant.now();
 
-        UserEntity customer = resolveCustomer(tenantId, request.customerEmail(), jwt);
+        UserEntity customer = userResolver.resolveCustomer(tenantId, request.customerEmail(), jwt);
         TicketPriority priority =
                 request.priority() != null ? request.priority() : TicketPriority.NONE;
-
         Instant slaDueAt = slaCalculatorService.calculateSlaDueAt(tenantId, priority, now);
 
         TicketEntity ticket =
-                TicketEntity.builder()
-                        .tenantId(tenantId)
-                        .customerId(
-                                Objects.requireNonNull(
-                                        customer.getId(), "Customer ID must not be null"))
-                        .customerEmail(customer.getEmail())
-                        .subject(request.subject())
-                        .description(request.description())
-                        .priority(priority)
-                        .status(TicketStatus.OPEN)
-                        .slaDueAt(slaDueAt)
-                        .build();
+                ticketRepository.save(
+                        TicketEntity.builder()
+                                .tenantId(tenantId)
+                                .customerId(
+                                        Objects.requireNonNull(
+                                                customer.getId(), "Customer ID must not be null"))
+                                .customerEmail(customer.getEmail())
+                                .subject(request.subject())
+                                .description(request.description())
+                                .priority(priority)
+                                .status(TicketStatus.OPEN)
+                                .slaDueAt(slaDueAt)
+                                .build());
 
-        ticket = ticketRepository.save(ticket);
         UUID ticketId = Objects.requireNonNull(ticket.getId(), "Saved ticket ID must not be null");
-
-        TicketCreatedEvent event =
-                new TicketCreatedEvent(
-                        ticketId,
-                        ticket.getTenantId(),
-                        ticket.getCustomerId(),
-                        ticket.getCustomerEmail(),
-                        ticket.getSubject(),
-                        ticket.getPriority(),
-                        ticket.getCreatedAt() != null ? ticket.getCreatedAt() : now,
-                        ticket.getSlaDueAt());
-
-        String payloadJson;
-        try {
-            payloadJson = objectMapper.writeValueAsString(event);
-        } catch (JsonProcessingException e) {
-            throw new IllegalStateException("Failed to serialize TicketCreatedEvent payload", e);
-        }
-
-        OutboxEventEntity outboxEvent =
-                OutboxEventEntity.builder()
-                        .tenantId(tenantId)
-                        .aggregateType("Ticket")
-                        .aggregateId(ticketId)
-                        .eventType(EventTypes.TICKET_CREATED)
-                        .payload(payloadJson)
-                        .status(OutboxEventStatus.PENDING)
-                        .retryCount(0)
-                        .build();
-
-        outboxEvent = outboxEventRepository.save(outboxEvent);
         UUID outboxEventId =
-                Objects.requireNonNull(
-                        outboxEvent.getId(), "Saved outbox event ID must not be null");
-
-        eventPublisher.publishEvent(new OutboxEventReadyEvent(outboxEventId));
+                outboxEventWriter.write(
+                        tenantId,
+                        AGGREGATE_TYPE,
+                        ticketId,
+                        EventTypes.TICKET_CREATED,
+                        new TicketCreatedEvent(
+                                ticketId,
+                                ticket.getTenantId(),
+                                ticket.getCustomerId(),
+                                ticket.getCustomerEmail(),
+                                ticket.getSubject(),
+                                ticket.getPriority(),
+                                ticket.getCreatedAt() != null ? ticket.getCreatedAt() : now,
+                                ticket.getSlaDueAt()));
 
         log.info(
                 "Ticket {} created with outbox event {} for tenant {}",
@@ -118,72 +93,92 @@ public class TicketCommandService {
         return TicketResponse.fromEntity(ticket);
     }
 
-    private UserEntity resolveCustomer(UUID tenantId, @Nullable String customerEmail, Jwt jwt) {
-        if (customerEmail != null && !customerEmail.isBlank()) {
-            String cleanEmail = sanitizeEmail(customerEmail);
-            return userRepository
-                    .findByTenantIdAndEmail(tenantId, cleanEmail)
-                    .orElseThrow(
-                            () ->
-                                    new ResourceNotFoundException(
-                                            "Customer not found with email: " + cleanEmail));
-        }
+    @Transactional
+    public TicketResponse assignTicket(UUID ticketId, AssignTicketRequest request, Jwt jwt) {
+        UUID tenantId = TenantContext.requireTenantId();
+        Instant now = Instant.now();
 
-        String keycloakId = jwt.getSubject();
-        if (keycloakId == null || keycloakId.isBlank()) {
-            throw new IllegalStateException("JWT subject (Keycloak ID) must not be null or blank");
-        }
+        userResolver.resolveStaffActorId(jwt);
+        TicketEntity ticket = findTicketOrThrow(ticketId);
+        UUID agentId = userResolver.requireStaffAgentId(request.agentId());
 
-        return userRepository
-                .findByKeycloakId(keycloakId)
-                .orElseGet(
-                        () -> {
-                            String email = extractEmailFromJwt(jwt);
-                            String firstName =
-                                    jwt.getClaimAsString("given_name") != null
-                                            ? jwt.getClaimAsString("given_name")
-                                            : "Customer";
-                            String lastName =
-                                    jwt.getClaimAsString("family_name") != null
-                                            ? jwt.getClaimAsString("family_name")
-                                            : "User";
+        ticket.assignTo(agentId, now);
+        ticket = ticketRepository.save(ticket);
 
-                            log.info(
-                                    "Auto-provisioning customer user '{}' (keycloakId: {}) for"
-                                            + " tenant {}",
-                                    email,
-                                    keycloakId,
-                                    tenantId);
+        outboxEventWriter.write(
+                tenantId,
+                AGGREGATE_TYPE,
+                ticketId,
+                EventTypes.TICKET_ASSIGNED,
+                new TicketAssignedEvent(ticketId, tenantId, agentId, now));
 
-                            return userRepository.save(
-                                    UserEntity.builder()
-                                            .tenantId(tenantId)
-                                            .keycloakId(keycloakId)
-                                            .email(email)
-                                            .firstName(firstName)
-                                            .lastName(lastName)
-                                            .role(UserRole.CUSTOMER_USER)
-                                            .build());
-                        });
+        log.info("Ticket {} assigned to agent {} in tenant {}", ticketId, agentId, tenantId);
+        return TicketResponse.fromEntity(ticket);
     }
 
-    private String extractEmailFromJwt(Jwt jwt) {
-        String email = jwt.getClaimAsString("email");
-        if (email == null || email.isBlank()) {
-            email = jwt.getClaimAsString("preferred_username");
-        }
-        if (email == null || email.isBlank()) {
-            throw new IllegalStateException(
-                    "JWT contains neither 'email' nor 'preferred_username' claim");
-        }
-        return sanitizeEmail(email);
+    @Transactional
+    public TicketResponse updateTicketStatus(
+            UUID ticketId, UpdateTicketStatusRequest request, Jwt jwt) {
+        UUID tenantId = TenantContext.requireTenantId();
+        Instant now = Instant.now();
+
+        TicketEntity ticket = findTicketOrThrow(ticketId);
+        UUID actorId = userResolver.resolveStaffActorId(jwt);
+        TicketStatus previousStatus = ticket.getStatus();
+
+        ticket.transitionStatusTo(request.status());
+        ticket = ticketRepository.save(ticket);
+
+        outboxEventWriter.write(
+                tenantId,
+                AGGREGATE_TYPE,
+                ticketId,
+                EventTypes.TICKET_STATUS_UPDATED,
+                new TicketStatusUpdatedEvent(
+                        ticketId, tenantId, previousStatus, request.status(), actorId, now));
+
+        log.info(
+                "Ticket {} status updated {} -> {} by {} in tenant {}",
+                ticketId,
+                previousStatus,
+                request.status(),
+                actorId,
+                tenantId);
+        return TicketResponse.fromEntity(ticket);
     }
 
-    private String sanitizeEmail(String rawEmail) {
-        int colonIdx = rawEmail.indexOf(':');
-        if (colonIdx != -1 && colonIdx < rawEmail.length() - 1) {
-            return rawEmail.substring(colonIdx + 1).trim();
-        }
-        return rawEmail.trim();
+    @Transactional
+    public TicketResponse resolveTicket(UUID ticketId, ResolveTicketRequest request, Jwt jwt) {
+        UUID tenantId = TenantContext.requireTenantId();
+        Instant now = Instant.now();
+
+        TicketEntity ticket = findTicketOrThrow(ticketId);
+        UUID actorId = userResolver.resolveStaffActorId(jwt);
+
+        ticket.resolve(actorId, request.resolutionSummary(), now);
+        ticket = ticketRepository.save(ticket);
+
+        outboxEventWriter.write(
+                tenantId,
+                AGGREGATE_TYPE,
+                ticketId,
+                EventTypes.TICKET_RESOLVED,
+                new TicketResolvedEvent(
+                        ticketId,
+                        tenantId,
+                        actorId,
+                        Objects.requireNonNull(
+                                ticket.getResolutionSummary(),
+                                "Resolution summary must not be null"),
+                        now));
+
+        log.info("Ticket {} resolved by {} in tenant {}", ticketId, actorId, tenantId);
+        return TicketResponse.fromEntity(ticket);
+    }
+
+    private TicketEntity findTicketOrThrow(UUID ticketId) {
+        return ticketRepository
+                .findById(ticketId)
+                .orElseThrow(() -> new ResourceNotFoundException("Ticket not found: " + ticketId));
     }
 }

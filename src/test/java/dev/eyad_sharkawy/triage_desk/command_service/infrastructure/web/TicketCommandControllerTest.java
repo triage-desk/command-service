@@ -1,20 +1,26 @@
 package dev.eyad_sharkawy.triage_desk.command_service.infrastructure.web;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.eyad_sharkawy.triage_desk.command_service.application.dto.AssignTicketRequest;
 import dev.eyad_sharkawy.triage_desk.command_service.application.dto.CreateTicketRequest;
+import dev.eyad_sharkawy.triage_desk.command_service.application.dto.ResolveTicketRequest;
 import dev.eyad_sharkawy.triage_desk.command_service.application.dto.TicketResponse;
+import dev.eyad_sharkawy.triage_desk.command_service.application.dto.UpdateTicketStatusRequest;
 import dev.eyad_sharkawy.triage_desk.command_service.application.service.TicketCommandService;
 import dev.eyad_sharkawy.triage_desk.command_service.infrastructure.config.JacksonConfig;
 import dev.eyad_sharkawy.triage_desk.common.domain.TicketPriority;
 import dev.eyad_sharkawy.triage_desk.common.domain.TicketStatus;
+import dev.eyad_sharkawy.triage_desk.common.exceptions.TenantAccessDeniedException;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.Map;
@@ -45,6 +51,7 @@ class TicketCommandControllerTest {
     private final UUID ticketId = UUID.randomUUID();
     private final UUID tenantId = UUID.randomUUID();
     private final UUID customerId = UUID.randomUUID();
+    private final UUID agentId = UUID.randomUUID();
 
     @BeforeEach
     void setUp() {
@@ -86,6 +93,10 @@ class TicketCommandControllerTest {
                         "Dashboard gives 500 error",
                         TicketPriority.HIGH,
                         TicketStatus.OPEN,
+                        null,
+                        null,
+                        null,
+                        null,
                         null,
                         Instant.now().plusSeconds(28800),
                         Instant.now(),
@@ -161,5 +172,163 @@ class TicketCommandControllerTest {
                 .andExpect(jsonPath("$.title").value("Bad Request"))
                 .andExpect(jsonPath("$.detail").value("Validation failed"))
                 .andExpect(jsonPath("$.errors[0].field").value("customerEmail"));
+    }
+
+    @Test
+    @DisplayName("PATCH /assign returns 200 OK and delegates to service")
+    void shouldAssignTicketSuccessfully() throws Exception {
+        Instant now = Instant.now();
+        TicketResponse response =
+                new TicketResponse(
+                        ticketId,
+                        tenantId,
+                        customerId,
+                        "customer@example.com",
+                        "Subject",
+                        "Desc",
+                        TicketPriority.MEDIUM,
+                        TicketStatus.ASSIGNED,
+                        agentId,
+                        now,
+                        null,
+                        null,
+                        null,
+                        now.plusSeconds(3600),
+                        now,
+                        now);
+        when(ticketCommandService.assignTicket(eq(ticketId), any(AssignTicketRequest.class), any()))
+                .thenReturn(response);
+
+        mockMvc.perform(
+                        patch("/api/v1/acme-corp/tickets/{ticketId}/assign", ticketId)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                        objectMapper.writeValueAsString(
+                                                new AssignTicketRequest(agentId))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("ASSIGNED"))
+                .andExpect(jsonPath("$.assignedTo").value(agentId.toString()));
+    }
+
+    @Test
+    @DisplayName("PATCH /assign returns 400 when agentId is null and 403 when non-staff")
+    void shouldValidateAndAuthorizeAssignTicket() throws Exception {
+        mockMvc.perform(
+                        patch("/api/v1/acme-corp/tickets/{ticketId}/assign", ticketId)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("{}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors[0].field").value("agentId"));
+
+        when(ticketCommandService.assignTicket(eq(ticketId), any(AssignTicketRequest.class), any()))
+                .thenThrow(new TenantAccessDeniedException("Only staff members"));
+
+        mockMvc.perform(
+                        patch("/api/v1/acme-corp/tickets/{ticketId}/assign", ticketId)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                        objectMapper.writeValueAsString(
+                                                new AssignTicketRequest(agentId))))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    @DisplayName("PATCH /status returns 200 OK, 400 on null status, and 409 on invalid transition")
+    void shouldHandleUpdateTicketStatus() throws Exception {
+        Instant now = Instant.now();
+        TicketResponse response =
+                new TicketResponse(
+                        ticketId,
+                        tenantId,
+                        customerId,
+                        "customer@example.com",
+                        "Subject",
+                        "Desc",
+                        TicketPriority.MEDIUM,
+                        TicketStatus.IN_PROGRESS,
+                        agentId,
+                        now,
+                        null,
+                        null,
+                        null,
+                        now.plusSeconds(3600),
+                        now,
+                        now);
+        when(ticketCommandService.updateTicketStatus(
+                        eq(ticketId), any(UpdateTicketStatusRequest.class), any()))
+                .thenReturn(response);
+
+        mockMvc.perform(
+                        patch("/api/v1/acme-corp/tickets/{ticketId}/status", ticketId)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                        objectMapper.writeValueAsString(
+                                                new UpdateTicketStatusRequest(
+                                                        TicketStatus.IN_PROGRESS))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("IN_PROGRESS"));
+
+        mockMvc.perform(
+                        patch("/api/v1/acme-corp/tickets/{ticketId}/status", ticketId)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("{}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors[0].field").value("status"));
+
+        when(ticketCommandService.updateTicketStatus(
+                        eq(ticketId), any(UpdateTicketStatusRequest.class), any()))
+                .thenThrow(new IllegalStateException("Cannot transition"));
+
+        mockMvc.perform(
+                        patch("/api/v1/acme-corp/tickets/{ticketId}/status", ticketId)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                        objectMapper.writeValueAsString(
+                                                new UpdateTicketStatusRequest(TicketStatus.OPEN))))
+                .andExpect(status().isConflict());
+    }
+
+    @Test
+    @DisplayName("PATCH /resolve returns 200 OK and 400 when resolutionSummary is blank")
+    void shouldHandleResolveTicket() throws Exception {
+        Instant now = Instant.now();
+        TicketResponse response =
+                new TicketResponse(
+                        ticketId,
+                        tenantId,
+                        customerId,
+                        "customer@example.com",
+                        "Subject",
+                        "Desc",
+                        TicketPriority.MEDIUM,
+                        TicketStatus.RESOLVED,
+                        agentId,
+                        now,
+                        agentId,
+                        now,
+                        "Fixed billing webhook",
+                        now.plusSeconds(3600),
+                        now,
+                        now);
+        when(ticketCommandService.resolveTicket(
+                        eq(ticketId), any(ResolveTicketRequest.class), any()))
+                .thenReturn(response);
+
+        mockMvc.perform(
+                        patch("/api/v1/acme-corp/tickets/{ticketId}/resolve", ticketId)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                        objectMapper.writeValueAsString(
+                                                new ResolveTicketRequest("Fixed billing webhook"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("RESOLVED"))
+                .andExpect(jsonPath("$.resolutionSummary").value("Fixed billing webhook"));
+
+        mockMvc.perform(
+                        patch("/api/v1/acme-corp/tickets/{ticketId}/resolve", ticketId)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("{\"resolutionSummary\":\"   \"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors[0].field").value("resolutionSummary"));
     }
 }
