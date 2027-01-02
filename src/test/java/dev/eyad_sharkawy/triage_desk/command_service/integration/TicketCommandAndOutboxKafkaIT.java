@@ -214,13 +214,263 @@ class TicketCommandAndOutboxKafkaIT extends AbstractCommandIntegrationTest {
     }
 
     @Test
-    @DisplayName(
-            "Should enforce staff auth, execute ticket lifecycle mutations, and publish outbox"
-                    + " events to Kafka")
-    void shouldExecuteTicketLifecycleMutationsAndPublishOutboxEventsToKafka() throws Exception {
+    @DisplayName("Should enforce staff authorization and PATCH idempotency on ticket mutations")
+    void shouldEnforceStaffAuthorizationAndIdempotencyOnTicketMutations() {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
-        String tenantSlug = "tenant_life_" + suffix;
+        LifecycleFixture fixture = setupLifecycleFixture(suffix);
 
+        // Customer is forbidden by @PreAuthorize -> 403 Forbidden
+        ResponseEntity<String> customerAssign =
+                fixture.restClient()
+                        .patch()
+                        .uri(
+                                "/api/v1/{slug}/tickets/{id}/assign",
+                                fixture.tenantSlug(),
+                                fixture.ticketId())
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + fixture.customerToken())
+                        .header("Idempotency-Key", "idem-cust-assign-" + suffix)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .body(new AssignTicketRequest(fixture.agentId()))
+                        .retrieve()
+                        .toEntity(String.class);
+        assertThat(customerAssign.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+
+        // Stale JWT with staff role in token but CUSTOMER_USER in DB -> 403 Forbidden
+        ResponseEntity<String> staleJwtAssign =
+                fixture.restClient()
+                        .patch()
+                        .uri(
+                                "/api/v1/{slug}/tickets/{id}/assign",
+                                fixture.tenantSlug(),
+                                fixture.ticketId())
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + fixture.staleCustomerToken())
+                        .header("Idempotency-Key", "idem-stale-assign-" + suffix)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .body(new AssignTicketRequest(fixture.agentId()))
+                        .retrieve()
+                        .toEntity(String.class);
+        assertThat(staleJwtAssign.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+
+        // Staff assigns ticket -> 200 OK; duplicate Idempotency-Key -> 409 Conflict
+        String assignKey = "idem-assign-" + suffix;
+        ResponseEntity<TicketResponse> assigned =
+                fixture.restClient()
+                        .patch()
+                        .uri(
+                                "/api/v1/{slug}/tickets/{id}/assign",
+                                fixture.tenantSlug(),
+                                fixture.ticketId())
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + fixture.agentToken())
+                        .header("Idempotency-Key", assignKey)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .body(new AssignTicketRequest(fixture.agentId()))
+                        .retrieve()
+                        .toEntity(TicketResponse.class);
+        assertThat(assigned.getStatusCode()).isEqualTo(HttpStatus.OK);
+
+        ResponseEntity<String> duplicatePatch =
+                fixture.restClient()
+                        .patch()
+                        .uri(
+                                "/api/v1/{slug}/tickets/{id}/assign",
+                                fixture.tenantSlug(),
+                                fixture.ticketId())
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + fixture.agentToken())
+                        .header("Idempotency-Key", assignKey)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .body(new AssignTicketRequest(fixture.agentId()))
+                        .retrieve()
+                        .toEntity(String.class);
+        assertThat(duplicatePatch.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+
+        // Staff attempting RESOLVED via /status -> 400 Bad Request
+        ResponseEntity<String> statusResolveRejected =
+                fixture.restClient()
+                        .patch()
+                        .uri(
+                                "/api/v1/{slug}/tickets/{id}/status",
+                                fixture.tenantSlug(),
+                                fixture.ticketId())
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + fixture.agentToken())
+                        .header("Idempotency-Key", "idem-status-res-" + suffix)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .body(new UpdateTicketStatusRequest(TicketStatus.RESOLVED))
+                        .retrieve()
+                        .toEntity(String.class);
+        assertThat(statusResolveRejected.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+    }
+
+    @Test
+    @DisplayName("Should execute ticket lifecycle transitions and publish outbox events to Kafka")
+    void shouldExecuteTicketLifecycleTransitionsAndPublishOutboxEventsToKafka() throws Exception {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        LifecycleFixture fixture = setupLifecycleFixture(suffix);
+
+        try (Consumer<String, String> consumer = createKafkaConsumer("life-" + suffix)) {
+            consumer.subscribe(Collections.singletonList(ticketsTopic));
+
+            // 1. Staff assigns ticket -> 200 OK & TicketAssignedEvent published
+            ResponseEntity<TicketResponse> assigned =
+                    fixture.restClient()
+                            .patch()
+                            .uri(
+                                    "/api/v1/{slug}/tickets/{id}/assign",
+                                    fixture.tenantSlug(),
+                                    fixture.ticketId())
+                            .header(HttpHeaders.AUTHORIZATION, "Bearer " + fixture.agentToken())
+                            .header("Idempotency-Key", "idem-assign-" + suffix)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .body(new AssignTicketRequest(fixture.agentId()))
+                            .retrieve()
+                            .toEntity(TicketResponse.class);
+            assertThat(assigned.getStatusCode()).isEqualTo(HttpStatus.OK);
+            assertThat(Objects.requireNonNull(assigned.getBody()).status())
+                    .isEqualTo(TicketStatus.ASSIGNED);
+            assertThat(assigned.getBody().assignedTo()).isEqualTo(fixture.agentId());
+
+            ConsumerRecord<String, String> assignedRecord =
+                    await().atMost(Duration.ofSeconds(15))
+                            .until(
+                                    () ->
+                                            pollForTicketEvent(
+                                                    consumer,
+                                                    fixture.ticketId(),
+                                                    EventTypes.TICKET_ASSIGNED),
+                                    Objects::nonNull);
+            TicketAssignedEvent assignedEvent =
+                    objectMapper.readValue(assignedRecord.value(), TicketAssignedEvent.class);
+            assertThat(assignedEvent.agentId()).isEqualTo(fixture.agentId());
+
+            // 2. Staff transitions status ASSIGNED -> IN_PROGRESS
+            ResponseEntity<TicketResponse> inProgress =
+                    fixture.restClient()
+                            .patch()
+                            .uri(
+                                    "/api/v1/{slug}/tickets/{id}/status",
+                                    fixture.tenantSlug(),
+                                    fixture.ticketId())
+                            .header(HttpHeaders.AUTHORIZATION, "Bearer " + fixture.agentToken())
+                            .header("Idempotency-Key", "idem-status-ip-" + suffix)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .body(new UpdateTicketStatusRequest(TicketStatus.IN_PROGRESS))
+                            .retrieve()
+                            .toEntity(TicketResponse.class);
+            assertThat(inProgress.getStatusCode()).isEqualTo(HttpStatus.OK);
+            assertThat(Objects.requireNonNull(inProgress.getBody()).status())
+                    .isEqualTo(TicketStatus.IN_PROGRESS);
+
+            ConsumerRecord<String, String> statusRecord =
+                    await().atMost(Duration.ofSeconds(15))
+                            .until(
+                                    () ->
+                                            pollForTicketEvent(
+                                                    consumer,
+                                                    fixture.ticketId(),
+                                                    EventTypes.TICKET_STATUS_UPDATED),
+                                    Objects::nonNull);
+            TicketStatusUpdatedEvent statusEvent =
+                    objectMapper.readValue(statusRecord.value(), TicketStatusUpdatedEvent.class);
+            assertThat(statusEvent.previousStatus()).isEqualTo(TicketStatus.ASSIGNED);
+            assertThat(statusEvent.newStatus()).isEqualTo(TicketStatus.IN_PROGRESS);
+
+            // 3. Staff resolves ticket via /resolve -> 200 OK & TicketResolvedEvent published
+            ResponseEntity<TicketResponse> resolved =
+                    fixture.restClient()
+                            .patch()
+                            .uri(
+                                    "/api/v1/{slug}/tickets/{id}/resolve",
+                                    fixture.tenantSlug(),
+                                    fixture.ticketId())
+                            .header(HttpHeaders.AUTHORIZATION, "Bearer " + fixture.agentToken())
+                            .header("Idempotency-Key", "idem-resolve-" + suffix)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .body(new ResolveTicketRequest("Patched export timeout"))
+                            .retrieve()
+                            .toEntity(TicketResponse.class);
+            assertThat(resolved.getStatusCode()).isEqualTo(HttpStatus.OK);
+            assertThat(Objects.requireNonNull(resolved.getBody()).status())
+                    .isEqualTo(TicketStatus.RESOLVED);
+            assertThat(resolved.getBody().resolutionSummary()).isEqualTo("Patched export timeout");
+
+            ConsumerRecord<String, String> resolvedRecord =
+                    await().atMost(Duration.ofSeconds(15))
+                            .until(
+                                    () ->
+                                            pollForTicketEvent(
+                                                    consumer,
+                                                    fixture.ticketId(),
+                                                    EventTypes.TICKET_RESOLVED),
+                                    Objects::nonNull);
+            TicketResolvedEvent resolvedEvent =
+                    objectMapper.readValue(resolvedRecord.value(), TicketResolvedEvent.class);
+            assertThat(resolvedEvent.resolutionSummary()).isEqualTo("Patched export timeout");
+
+            // 4. Staff reopens RESOLVED -> IN_PROGRESS and clears resolution fields in DB
+            ResponseEntity<TicketResponse> reopened =
+                    fixture.restClient()
+                            .patch()
+                            .uri(
+                                    "/api/v1/{slug}/tickets/{id}/status",
+                                    fixture.tenantSlug(),
+                                    fixture.ticketId())
+                            .header(HttpHeaders.AUTHORIZATION, "Bearer " + fixture.agentToken())
+                            .header("Idempotency-Key", "idem-reopen-" + suffix)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .body(new UpdateTicketStatusRequest(TicketStatus.IN_PROGRESS))
+                            .retrieve()
+                            .toEntity(TicketResponse.class);
+            assertThat(reopened.getStatusCode()).isEqualTo(HttpStatus.OK);
+
+            TenantContext.setTenantId(fixture.tenantId());
+            try {
+                rlsTransactionHelper.execute(
+                        () -> {
+                            TicketEntity persisted =
+                                    ticketRepository.findById(fixture.ticketId()).orElseThrow();
+                            assertThat(persisted.getStatus()).isEqualTo(TicketStatus.IN_PROGRESS);
+                            assertThat(persisted.getResolvedBy()).isNull();
+                            assertThat(persisted.getResolvedAt()).isNull();
+                            assertThat(persisted.getResolutionSummary()).isNull();
+                        });
+            } finally {
+                TenantContext.clear();
+            }
+
+            // 5. Staff closes ticket -> CLOSED; further /resolve -> 409 Conflict
+            ResponseEntity<TicketResponse> closed =
+                    fixture.restClient()
+                            .patch()
+                            .uri(
+                                    "/api/v1/{slug}/tickets/{id}/status",
+                                    fixture.tenantSlug(),
+                                    fixture.ticketId())
+                            .header(HttpHeaders.AUTHORIZATION, "Bearer " + fixture.agentToken())
+                            .header("Idempotency-Key", "idem-close-" + suffix)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .body(new UpdateTicketStatusRequest(TicketStatus.CLOSED))
+                            .retrieve()
+                            .toEntity(TicketResponse.class);
+            assertThat(closed.getStatusCode()).isEqualTo(HttpStatus.OK);
+
+            ResponseEntity<String> resolveClosed =
+                    fixture.restClient()
+                            .patch()
+                            .uri(
+                                    "/api/v1/{slug}/tickets/{id}/resolve",
+                                    fixture.tenantSlug(),
+                                    fixture.ticketId())
+                            .header(HttpHeaders.AUTHORIZATION, "Bearer " + fixture.agentToken())
+                            .header("Idempotency-Key", "idem-resolve-closed-" + suffix)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .body(new ResolveTicketRequest("Should fail"))
+                            .retrieve()
+                            .toEntity(String.class);
+            assertThat(resolveClosed.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        }
+    }
+
+    private LifecycleFixture setupLifecycleFixture(String suffix) {
+        String tenantSlug = "tenant_life_" + suffix;
         TenantEntity tenant =
                 tenantRepository.saveAndFlush(
                         TenantEntity.builder()
@@ -259,39 +509,24 @@ class TicketCommandAndOutboxKafkaIT extends AbstractCommandIntegrationTest {
         String customerToken = "customer-token-" + suffix;
         String staleCustomerToken = "stale-customer-token-" + suffix;
         String agentToken = "agent-token-" + suffix;
-        when(jwtDecoder.decode(customerToken))
-                .thenReturn(
-                        Jwt.withTokenValue(customerToken)
-                                .header("alg", "none")
-                                .subject("kc-cust-" + suffix)
-                                .claim("email", "cust-" + suffix + "@acme.com")
-                                .claim("tenant_id", tenantId.toString())
-                                .claim("realm_access", Map.of("roles", List.of("CUSTOMER_USER")))
-                                .issuedAt(Instant.now())
-                                .expiresAt(Instant.now().plusSeconds(300))
-                                .build());
-        when(jwtDecoder.decode(staleCustomerToken))
-                .thenReturn(
-                        Jwt.withTokenValue(staleCustomerToken)
-                                .header("alg", "none")
-                                .subject("kc-cust-" + suffix)
-                                .claim("email", "cust-" + suffix + "@acme.com")
-                                .claim("tenant_id", tenantId.toString())
-                                .claim("realm_access", Map.of("roles", List.of("SUPPORT_AGENT")))
-                                .issuedAt(Instant.now())
-                                .expiresAt(Instant.now().plusSeconds(300))
-                                .build());
-        when(jwtDecoder.decode(agentToken))
-                .thenReturn(
-                        Jwt.withTokenValue(agentToken)
-                                .header("alg", "none")
-                                .subject("kc-agent-" + suffix)
-                                .claim("email", "agent-" + suffix + "@acme.com")
-                                .claim("tenant_id", tenantId.toString())
-                                .claim("realm_access", Map.of("roles", List.of("SUPPORT_AGENT")))
-                                .issuedAt(Instant.now())
-                                .expiresAt(Instant.now().plusSeconds(300))
-                                .build());
+        stubJwt(
+                customerToken,
+                "kc-cust-" + suffix,
+                "cust-" + suffix + "@acme.com",
+                tenantId,
+                "CUSTOMER_USER");
+        stubJwt(
+                staleCustomerToken,
+                "kc-cust-" + suffix,
+                "cust-" + suffix + "@acme.com",
+                tenantId,
+                "SUPPORT_AGENT");
+        stubJwt(
+                agentToken,
+                "kc-agent-" + suffix,
+                "agent-" + suffix + "@acme.com",
+                tenantId,
+                "SUPPORT_AGENT");
 
         RestClient restClient =
                 RestClient.builder()
@@ -300,220 +535,58 @@ class TicketCommandAndOutboxKafkaIT extends AbstractCommandIntegrationTest {
                         .defaultStatusHandler(status -> true, (req, res) -> {})
                         .build();
 
-        try (Consumer<String, String> consumer = createKafkaConsumer("life-" + suffix)) {
-            consumer.subscribe(Collections.singletonList(ticketsTopic));
+        ResponseEntity<TicketResponse> created =
+                restClient
+                        .post()
+                        .uri("/api/v1/{slug}/tickets", tenantSlug)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken)
+                        .header("Idempotency-Key", "idem-create-" + suffix)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .body(
+                                new CreateTicketRequest(
+                                        "API 500 error",
+                                        "Fails on invoice export",
+                                        TicketPriority.HIGH,
+                                        null))
+                        .retrieve()
+                        .toEntity(TicketResponse.class);
+        assertThat(created.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        UUID ticketId = Objects.requireNonNull(Objects.requireNonNull(created.getBody()).id());
 
-            // 1. Customer creates ticket -> 201 Created
-            ResponseEntity<TicketResponse> created =
-                    restClient
-                            .post()
-                            .uri("/api/v1/{slug}/tickets", tenantSlug)
-                            .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken)
-                            .header("Idempotency-Key", "idem-create-" + suffix)
-                            .contentType(MediaType.APPLICATION_JSON)
-                            .body(
-                                    new CreateTicketRequest(
-                                            "API 500 error",
-                                            "Fails on invoice export",
-                                            TicketPriority.HIGH,
-                                            null))
-                            .retrieve()
-                            .toEntity(TicketResponse.class);
-            assertThat(created.getStatusCode()).isEqualTo(HttpStatus.CREATED);
-            UUID ticketId = Objects.requireNonNull(created.getBody()).id();
-            assertThat(ticketId).isNotNull();
-
-            // 2. Customer is forbidden by @PreAuthorize -> 403 Forbidden
-            ResponseEntity<String> customerAssign =
-                    restClient
-                            .patch()
-                            .uri("/api/v1/{slug}/tickets/{id}/assign", tenantSlug, ticketId)
-                            .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerToken)
-                            .header("Idempotency-Key", "idem-cust-assign-" + suffix)
-                            .contentType(MediaType.APPLICATION_JSON)
-                            .body(new AssignTicketRequest(agentId))
-                            .retrieve()
-                            .toEntity(String.class);
-            assertThat(customerAssign.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
-
-            // 2b. Stale JWT with staff role in token but CUSTOMER_USER in DB -> 403 Forbidden
-            ResponseEntity<String> staleJwtAssign =
-                    restClient
-                            .patch()
-                            .uri("/api/v1/{slug}/tickets/{id}/assign", tenantSlug, ticketId)
-                            .header(HttpHeaders.AUTHORIZATION, "Bearer " + staleCustomerToken)
-                            .header("Idempotency-Key", "idem-stale-assign-" + suffix)
-                            .contentType(MediaType.APPLICATION_JSON)
-                            .body(new AssignTicketRequest(agentId))
-                            .retrieve()
-                            .toEntity(String.class);
-            assertThat(staleJwtAssign.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
-
-            // 3. Staff assigns ticket -> 200 OK & TicketAssignedEvent published
-            String assignKey = "idem-assign-" + suffix;
-            ResponseEntity<TicketResponse> assigned =
-                    restClient
-                            .patch()
-                            .uri("/api/v1/{slug}/tickets/{id}/assign", tenantSlug, ticketId)
-                            .header(HttpHeaders.AUTHORIZATION, "Bearer " + agentToken)
-                            .header("Idempotency-Key", assignKey)
-                            .contentType(MediaType.APPLICATION_JSON)
-                            .body(new AssignTicketRequest(agentId))
-                            .retrieve()
-                            .toEntity(TicketResponse.class);
-            assertThat(assigned.getStatusCode()).isEqualTo(HttpStatus.OK);
-            assertThat(Objects.requireNonNull(assigned.getBody()).status())
-                    .isEqualTo(TicketStatus.ASSIGNED);
-            assertThat(assigned.getBody().assignedTo()).isEqualTo(agentId);
-
-            ConsumerRecord<String, String> assignedRecord =
-                    await().atMost(Duration.ofSeconds(15))
-                            .until(
-                                    () ->
-                                            pollForTicketEvent(
-                                                    consumer, ticketId, EventTypes.TICKET_ASSIGNED),
-                                    Objects::nonNull);
-            TicketAssignedEvent assignedEvent =
-                    objectMapper.readValue(assignedRecord.value(), TicketAssignedEvent.class);
-            assertThat(assignedEvent.agentId()).isEqualTo(agentId);
-
-            // 4. Duplicate Idempotency-Key on PATCH -> 409 Conflict
-            ResponseEntity<String> duplicatePatch =
-                    restClient
-                            .patch()
-                            .uri("/api/v1/{slug}/tickets/{id}/assign", tenantSlug, ticketId)
-                            .header(HttpHeaders.AUTHORIZATION, "Bearer " + agentToken)
-                            .header("Idempotency-Key", assignKey)
-                            .contentType(MediaType.APPLICATION_JSON)
-                            .body(new AssignTicketRequest(agentId))
-                            .retrieve()
-                            .toEntity(String.class);
-            assertThat(duplicatePatch.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
-
-            // 5. Staff transitions status ASSIGNED -> IN_PROGRESS
-            ResponseEntity<TicketResponse> inProgress =
-                    restClient
-                            .patch()
-                            .uri("/api/v1/{slug}/tickets/{id}/status", tenantSlug, ticketId)
-                            .header(HttpHeaders.AUTHORIZATION, "Bearer " + agentToken)
-                            .header("Idempotency-Key", "idem-status-ip-" + suffix)
-                            .contentType(MediaType.APPLICATION_JSON)
-                            .body(new UpdateTicketStatusRequest(TicketStatus.IN_PROGRESS))
-                            .retrieve()
-                            .toEntity(TicketResponse.class);
-            assertThat(inProgress.getStatusCode()).isEqualTo(HttpStatus.OK);
-            assertThat(Objects.requireNonNull(inProgress.getBody()).status())
-                    .isEqualTo(TicketStatus.IN_PROGRESS);
-
-            ConsumerRecord<String, String> statusRecord =
-                    await().atMost(Duration.ofSeconds(15))
-                            .until(
-                                    () ->
-                                            pollForTicketEvent(
-                                                    consumer,
-                                                    ticketId,
-                                                    EventTypes.TICKET_STATUS_UPDATED),
-                                    Objects::nonNull);
-            TicketStatusUpdatedEvent statusEvent =
-                    objectMapper.readValue(statusRecord.value(), TicketStatusUpdatedEvent.class);
-            assertThat(statusEvent.previousStatus()).isEqualTo(TicketStatus.ASSIGNED);
-            assertThat(statusEvent.newStatus()).isEqualTo(TicketStatus.IN_PROGRESS);
-
-            // 6. Staff attempting RESOLVED via /status -> 400 Bad Request
-            ResponseEntity<String> statusResolveRejected =
-                    restClient
-                            .patch()
-                            .uri("/api/v1/{slug}/tickets/{id}/status", tenantSlug, ticketId)
-                            .header(HttpHeaders.AUTHORIZATION, "Bearer " + agentToken)
-                            .header("Idempotency-Key", "idem-status-res-" + suffix)
-                            .contentType(MediaType.APPLICATION_JSON)
-                            .body(new UpdateTicketStatusRequest(TicketStatus.RESOLVED))
-                            .retrieve()
-                            .toEntity(String.class);
-            assertThat(statusResolveRejected.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
-
-            // 7. Staff resolves ticket via /resolve -> 200 OK & TicketResolvedEvent published
-            ResponseEntity<TicketResponse> resolved =
-                    restClient
-                            .patch()
-                            .uri("/api/v1/{slug}/tickets/{id}/resolve", tenantSlug, ticketId)
-                            .header(HttpHeaders.AUTHORIZATION, "Bearer " + agentToken)
-                            .header("Idempotency-Key", "idem-resolve-" + suffix)
-                            .contentType(MediaType.APPLICATION_JSON)
-                            .body(new ResolveTicketRequest("Patched export timeout"))
-                            .retrieve()
-                            .toEntity(TicketResponse.class);
-            assertThat(resolved.getStatusCode()).isEqualTo(HttpStatus.OK);
-            assertThat(Objects.requireNonNull(resolved.getBody()).status())
-                    .isEqualTo(TicketStatus.RESOLVED);
-            assertThat(resolved.getBody().resolutionSummary()).isEqualTo("Patched export timeout");
-
-            ConsumerRecord<String, String> resolvedRecord =
-                    await().atMost(Duration.ofSeconds(15))
-                            .until(
-                                    () ->
-                                            pollForTicketEvent(
-                                                    consumer, ticketId, EventTypes.TICKET_RESOLVED),
-                                    Objects::nonNull);
-            TicketResolvedEvent resolvedEvent =
-                    objectMapper.readValue(resolvedRecord.value(), TicketResolvedEvent.class);
-            assertThat(resolvedEvent.resolutionSummary()).isEqualTo("Patched export timeout");
-
-            // 8. Staff reopens RESOLVED -> IN_PROGRESS and clears resolution fields in DB
-            ResponseEntity<TicketResponse> reopened =
-                    restClient
-                            .patch()
-                            .uri("/api/v1/{slug}/tickets/{id}/status", tenantSlug, ticketId)
-                            .header(HttpHeaders.AUTHORIZATION, "Bearer " + agentToken)
-                            .header("Idempotency-Key", "idem-reopen-" + suffix)
-                            .contentType(MediaType.APPLICATION_JSON)
-                            .body(new UpdateTicketStatusRequest(TicketStatus.IN_PROGRESS))
-                            .retrieve()
-                            .toEntity(TicketResponse.class);
-            assertThat(reopened.getStatusCode()).isEqualTo(HttpStatus.OK);
-            assertThat(Objects.requireNonNull(reopened.getBody()).resolvedBy()).isNull();
-
-            TenantContext.setTenantId(tenantId);
-            try {
-                rlsTransactionHelper.execute(
-                        () -> {
-                            TicketEntity persisted =
-                                    ticketRepository.findById(ticketId).orElseThrow();
-                            assertThat(persisted.getStatus()).isEqualTo(TicketStatus.IN_PROGRESS);
-                            assertThat(persisted.getResolvedBy()).isNull();
-                            assertThat(persisted.getResolvedAt()).isNull();
-                            assertThat(persisted.getResolutionSummary()).isNull();
-                        });
-            } finally {
-                TenantContext.clear();
-            }
-
-            // 9. Staff closes ticket -> CLOSED; further /resolve -> 409 Conflict
-            ResponseEntity<TicketResponse> closed =
-                    restClient
-                            .patch()
-                            .uri("/api/v1/{slug}/tickets/{id}/status", tenantSlug, ticketId)
-                            .header(HttpHeaders.AUTHORIZATION, "Bearer " + agentToken)
-                            .header("Idempotency-Key", "idem-close-" + suffix)
-                            .contentType(MediaType.APPLICATION_JSON)
-                            .body(new UpdateTicketStatusRequest(TicketStatus.CLOSED))
-                            .retrieve()
-                            .toEntity(TicketResponse.class);
-            assertThat(closed.getStatusCode()).isEqualTo(HttpStatus.OK);
-
-            ResponseEntity<String> resolveClosed =
-                    restClient
-                            .patch()
-                            .uri("/api/v1/{slug}/tickets/{id}/resolve", tenantSlug, ticketId)
-                            .header(HttpHeaders.AUTHORIZATION, "Bearer " + agentToken)
-                            .header("Idempotency-Key", "idem-resolve-closed-" + suffix)
-                            .contentType(MediaType.APPLICATION_JSON)
-                            .body(new ResolveTicketRequest("Should fail"))
-                            .retrieve()
-                            .toEntity(String.class);
-            assertThat(resolveClosed.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
-        }
+        return new LifecycleFixture(
+                tenantId,
+                tenantSlug,
+                agentId,
+                ticketId,
+                customerToken,
+                staleCustomerToken,
+                agentToken,
+                restClient);
     }
+
+    private void stubJwt(String token, String subject, String email, UUID tenantId, String role) {
+        when(jwtDecoder.decode(token))
+                .thenReturn(
+                        Jwt.withTokenValue(token)
+                                .header("alg", "none")
+                                .subject(subject)
+                                .claim("email", email)
+                                .claim("tenant_id", tenantId.toString())
+                                .claim("realm_access", Map.of("roles", List.of(role)))
+                                .issuedAt(Instant.now())
+                                .expiresAt(Instant.now().plusSeconds(300))
+                                .build());
+    }
+
+    private record LifecycleFixture(
+            UUID tenantId,
+            String tenantSlug,
+            UUID agentId,
+            UUID ticketId,
+            String customerToken,
+            String staleCustomerToken,
+            String agentToken,
+            RestClient restClient) {}
 
     private Consumer<String, String> createKafkaConsumer(String suffix) {
         Map<String, Object> props =
