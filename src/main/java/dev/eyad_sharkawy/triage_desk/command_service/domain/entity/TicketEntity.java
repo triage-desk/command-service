@@ -12,6 +12,10 @@ import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import jakarta.persistence.Version;
 import java.time.Instant;
+import java.util.EnumMap;
+import java.util.EnumSet;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -34,6 +38,20 @@ import org.jspecify.annotations.Nullable;
 @AllArgsConstructor
 @NullMarked
 public class TicketEntity {
+
+    private static final Map<TicketStatus, Set<TicketStatus>> ALLOWED_STATUS_TRANSITIONS =
+            new EnumMap<>(
+                    Map.of(
+                            TicketStatus.OPEN,
+                            EnumSet.of(TicketStatus.CLOSED),
+                            TicketStatus.ASSIGNED,
+                            EnumSet.of(TicketStatus.IN_PROGRESS, TicketStatus.CLOSED),
+                            TicketStatus.IN_PROGRESS,
+                            EnumSet.of(TicketStatus.CLOSED),
+                            TicketStatus.RESOLVED,
+                            EnumSet.of(TicketStatus.IN_PROGRESS, TicketStatus.CLOSED),
+                            TicketStatus.CLOSED,
+                            EnumSet.noneOf(TicketStatus.class)));
 
     @Id
     @GeneratedValue(strategy = GenerationType.UUID)
@@ -95,4 +113,53 @@ public class TicketEntity {
     @UpdateTimestamp
     @Column(name = "updated_at", nullable = false)
     private @Nullable Instant updatedAt;
+
+    public void assignTo(UUID agentId, Instant now) {
+        requireActive("assign");
+        this.assignedTo = agentId;
+        this.assignedAt = now;
+        if (this.status == TicketStatus.OPEN) {
+            this.status = TicketStatus.ASSIGNED;
+        }
+    }
+
+    public void transitionStatusTo(TicketStatus newStatus) {
+        if (newStatus == TicketStatus.RESOLVED) {
+            throw new IllegalArgumentException(
+                    "Use the resolve endpoint to resolve a ticket with a resolution summary");
+        }
+        if (this.status == newStatus) {
+            throw new IllegalStateException("Ticket is already in status " + newStatus);
+        }
+        Set<TicketStatus> allowed = ALLOWED_STATUS_TRANSITIONS.getOrDefault(this.status, Set.of());
+        if (!allowed.contains(newStatus)) {
+            throw new IllegalStateException(
+                    "Cannot transition ticket from " + this.status + " to " + newStatus);
+        }
+        if (this.status == TicketStatus.RESOLVED && newStatus == TicketStatus.IN_PROGRESS) {
+            this.resolvedBy = null;
+            this.resolvedAt = null;
+            this.resolutionSummary = null;
+        }
+        this.status = newStatus;
+    }
+
+    public void resolve(UUID actorId, String resolutionSummary, Instant now) {
+        requireActive("resolve");
+        String trimmed = resolutionSummary.trim();
+        if (trimmed.isEmpty()) {
+            throw new IllegalArgumentException("Resolution summary must not be blank");
+        }
+        this.status = TicketStatus.RESOLVED;
+        this.resolvedBy = actorId;
+        this.resolvedAt = now;
+        this.resolutionSummary = trimmed;
+    }
+
+    private void requireActive(String action) {
+        if (this.status == TicketStatus.RESOLVED || this.status == TicketStatus.CLOSED) {
+            throw new IllegalStateException(
+                    "Cannot " + action + " a ticket in status " + this.status);
+        }
+    }
 }
